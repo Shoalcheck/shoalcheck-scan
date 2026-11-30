@@ -637,6 +637,9 @@ func (c *Collector) Collect(ctx context.Context, wantGVRs []schema.GroupVersionR
 			if err != nil {
 				return "", err
 			}
+			// Per page rather than at the end, because pods are most of a reading: a page's managedFields are
+			// garbage before the next page arrives. See dropUnread.
+			clearManagedFields(l.Items)
 			inv.Pods = append(inv.Pods, l.Items...)
 			return l.Continue, nil
 		})
@@ -887,6 +890,7 @@ func (c *Collector) Collect(ctx context.Context, wantGVRs []schema.GroupVersionR
 	// Environment values leave the inventory before anything reads it. See dropEnvValues. The volume is measured
 	// first, because it stands for the objects as the API server sent them.
 	inv.volume = volumeOf(inv)
+	dropUnread(inv)
 	dropEnvValues(inv)
 	inv.KubeadmControlPlane = kubeadmControlPlane(inv.Nodes, inv.Pods)
 	return inv, nil
@@ -1090,6 +1094,55 @@ func dropEnvValues(inv *Inventory) {
 	}
 	for i := range inv.CronJobs {
 		scrub(&inv.CronJobs[i].ObjectMeta, &inv.CronJobs[i].Spec.JobTemplate.Spec.Template.Spec)
+	}
+}
+
+// dropUnread removes what the API server sends with every object and nothing in the engine reads: managedFields
+// on every kind read typed, and a node's list of pulled images. On a real cluster they are a few kilobytes a pod
+// and tens of kilobytes a node, kept for the whole run.
+//
+// NOTHING READS EITHER, AND THAT IS CHECKED BY GREP, NOT ASSUMED. No rule, analyzer, table, report or redaction
+// path names ManagedFields or Node.Status.Images; volumeOf, the one place that touches managedFields, clears them
+// on a copy because kubectl does not print them. It runs after volumeOf, so the read volume still describes the
+// objects as the server sent them — node images included — and a reading says the same with or without the drop.
+func dropUnread(inv *Inventory) {
+	for i := range inv.Nodes {
+		inv.Nodes[i].Status.Images = nil
+	}
+	clearManagedFields(inv.Nodes)
+	clearManagedFields(inv.Namespaces)
+	clearManagedFields(inv.Deployments)
+	clearManagedFields(inv.StatefulSets)
+	clearManagedFields(inv.DaemonSets)
+	clearManagedFields(inv.Pods)
+	clearManagedFields(inv.Services)
+	clearManagedFields(inv.PDBs)
+	clearManagedFields(inv.ClusterRoleBindings)
+	clearManagedFields(inv.RoleBindings)
+	clearManagedFields(inv.ClusterRoles)
+	clearManagedFields(inv.Roles)
+	clearManagedFields(inv.ServiceAccounts)
+	clearManagedFields(inv.NetworkPolicies)
+	clearManagedFields(inv.Ingresses)
+	clearManagedFields(inv.EndpointSlices)
+	clearManagedFields(inv.ResourceQuotas)
+	clearManagedFields(inv.LimitRanges)
+	clearManagedFields(inv.HPAs)
+	clearManagedFields(inv.CronJobs)
+	clearManagedFields(inv.Jobs)
+	clearManagedFields(inv.PVs)
+	clearManagedFields(inv.PVCs)
+	clearManagedFields(inv.StorageClasses)
+	clearManagedFields(inv.IngressClasses)
+	clearManagedFields(inv.PriorityClasses)
+}
+
+// clearManagedFields drops managedFields from every object of a typed list.
+func clearManagedFields[T any](items []T) {
+	for i := range items {
+		if o, ok := any(&items[i]).(metav1.Object); ok {
+			o.SetManagedFields(nil)
+		}
 	}
 }
 
